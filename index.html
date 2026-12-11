@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>松田屋ホテル 業務統合アプリ</title>
+<style>body{font:16px system-ui,sans-serif;color:#1d382d;max-width:480px;margin:4rem auto;padding:0 1rem}button,a{display:inline-block;font:inherit;padding:10px}button{color:white;background:#1d382d;border:0;border-radius:6px}</style>
+<h1>松田屋ホテル 業務統合アプリ</h1>
+<p><a href="./pages.html">業務画面を開く</a></p>
+<button type="button">Googleで業務台帳に接続</button>
+<p role="status"></p>
+<script>
+const api = "https://script.google.com/macros/s/AKfycbxiNTYhEU7rFlwRPt_GxKZs_z4QYAiSCh_MzFe_Gtov49RPQF-iWjHJgmdzzInuIR4-Rw/exec";
+const clientId = "67624367407-edlqag8jsgmisdvtknp2p74ugec9li7b.apps.googleusercontent.com";
+const redirectUri = "https://matsudaya-vp.github.io/service-hub-prod/";
+const requestKey = 'service-assignment-oauth-prod';
+const login = document.querySelector('button');
+const status = document.querySelector('[role=status]');
+const random = () => hex(crypto.getRandomValues(new Uint8Array(32)));
+const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+async function beginLogin() {
+  const state = random();
+  const verifier = random();
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  const challenge = btoa(String.fromCharCode(...new Uint8Array(digest))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/, '');
+  sessionStorage.setItem(requestKey, JSON.stringify({state, verifier, expires: Date.now() + 600000}));
+  const params = new URLSearchParams({client_id:clientId, redirect_uri:redirectUri, response_type:'code',
+    scope:'openid email', state, code_challenge:challenge, code_challenge_method:'S256'});
+  location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + params);
+}
+async function completeLogin(params) {
+  const expected = JSON.parse(sessionStorage.getItem(requestKey) || 'null');
+  sessionStorage.removeItem(requestKey);
+  history.replaceState(null, '', redirectUri);
+  if (params.has('error') || !expected || expected.expires < Date.now() || expected.state !== params.get('state')) {
+    throw new Error('認証を完了できませんでした。もう一度接続してください。');
+  }
+  const response = await fetch(api, {method:'POST', credentials:'omit', cache:'no-store',
+    body:JSON.stringify({action:'login', payload:{code:params.get('code'), verifier:expected.verifier}})});
+  const reply = await response.json();
+  const registration = reply.data;
+  if (!response.ok || !reply.ok || typeof registration?.session !== 'string' || !(registration.expires > Date.now())) {
+    throw new Error('業務台帳に接続できませんでした。');
+  }
+  localStorage.setItem('service-assignment-registration-prod', JSON.stringify(registration));
+  location.replace('./pages.html');
+}
+function failure(error) {status.textContent=error.message; login.disabled=false;}
+login.addEventListener('click', () => {login.disabled=true; beginLogin().catch(failure);});
+const params = new URLSearchParams(location.search);
+if (params.has('code') || params.has('error')) {
+  login.disabled=true; status.textContent='Googleログインを確認しています。';
+  completeLogin(params).catch(failure);
+}
+</script>
