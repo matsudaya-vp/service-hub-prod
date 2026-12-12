@@ -16,13 +16,14 @@ const redirectUri = "https://matsudaya-vp.github.io/service-hub-prod/";
 const requestKey = 'service-assignment-oauth-prod';
 const login = document.querySelector('button');
 const status = document.querySelector('[role=status]');
-const random = () => hex(crypto.getRandomValues(new Uint8Array(32)));
-const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+const base64Url = bytes => btoa(String.fromCharCode(...bytes))
+  .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+const random = () => base64Url(crypto.getRandomValues(new Uint8Array(32)));
 async function beginLogin() {
   const state = random();
   const verifier = random();
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-  const challenge = btoa(String.fromCharCode(...new Uint8Array(digest))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/, '');
+  const challenge = base64Url(new Uint8Array(digest));
   sessionStorage.setItem(requestKey, JSON.stringify({state, verifier, expires: Date.now() + 600000}));
   const params = new URLSearchParams({client_id:clientId, redirect_uri:redirectUri, response_type:'code',
     scope:'openid email', state, code_challenge:challenge, code_challenge_method:'S256'});
