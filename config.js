@@ -1,0 +1,1 @@
+window.assignmentConfig = {clientId: "67624367407-edlqag8jsgmisdvtknp2p74ugec9li7b.apps.googleusercontent.com", apiUrl: "https://script.google.com/macros/s/AKfycbxiNTYhEU7rFlwRPt_GxKZs_z4QYAiSCh_MzFe_Gtov49RPQF-iWjHJgmdzzInuIR4-Rw/exec"};

@@ -509,7 +509,7 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
  const pendingDays=new Set();
  let previewWrite=Promise.resolve();
  const draftDb=previewStorage?null:new Promise((resolve,reject)=>{
-  const open=indexedDB.open('matsudaya-service-hub-meeting-v1',1);
+  const open=indexedDB.open('matsudaya-service-hub-meeting-v1-prod',1);
   open.onupgradeneeded=()=>open.result.createObjectStore('assignments',{keyPath:'date'});
   open.onsuccess=()=>resolve(open.result);
   open.onerror=()=>reject(open.error);
@@ -593,7 +593,7 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
     const loaded=records[payload.date];
     if(!loaded || loaded.revision!==payload.revision) throw new Error('担当データを読み直してください。');
     const attendance=payload.attendance??loaded.attendance;
-    const assignments=structuredClone(payload.assignments??loaded.assignments);
+    const assignments=structuredClone({...loaded.assignments,...payload.assignments});
     if(action==='save-attendance'){
      for(const {id,role} of affectedAssignments(loaded.attendance,attendance,assignments)) assignments[id][role]=unassignedValue;
     }
