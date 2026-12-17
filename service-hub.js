@@ -385,6 +385,18 @@ async function loadHubForecast() {
 }
 
 
+function reopeningLabel({today,reopening}){
+  const days=(Date.parse(reopening)-Date.parse(today))/86400000;
+  return days===1?'明日':days===2?'明後日':days+'日後';
+}
+function progressNextDay(schedule){
+  const {today,tomorrow,reopening,modes}=schedule;
+  if(modes[tomorrow]!=='closed'||!(reopening>tomorrow)||modes[reopening]==='closed'){
+    return {date:tomorrow,label:'明日'};
+  }
+  return {date:reopening,label:reopeningLabel(schedule)};
+}
+
 function mountHubDateBand(header, title, date = hubDemoToday) {
   const band = document.getElementById('mh-date-band-template').content.firstElementChild.cloneNode(true);
   if(['ホーム','担当・進捗','客室点検'].includes(title)){
@@ -396,6 +408,15 @@ function mountHubDateBand(header, title, date = hubDemoToday) {
   renderHubForecast(band);
   band.querySelector('.mh-page-name').textContent = title;
   setHubDate(band.querySelector('.mh-target-date'), date);
+  if(title==='客室点検'){
+    const status=header.parentElement.querySelector('[data-room-sync]');
+    if(status){
+      const slot=document.createElement('div');
+      slot.className='mh-room-status-slot';
+      slot.append(status);
+      band.querySelector('.mh-weather').replaceWith(slot);
+    }
+  }
   header.prepend(band);
   return band;
 }
@@ -430,6 +451,16 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
     '<p data-overview-error role="alert"></p><div class="ap-dialog-actions"><button type="button" data-overview-cancel>キャンセル</button><button class="ap-save-text">保存</button></div></form></dialog></div>';
   const element = host.querySelector(".ap-app");
   const band = mountHubDateBand(element.querySelector(".ap-header > .mh-date-band"), "担当・進捗", snapshot.date);
+  const slot=element.querySelector('.ap-save-slot');
+  band.querySelector('.mh-weather').append(slot);
+  const notice=slot.querySelector('#aw-completion-status');
+  let dismiss;
+  new MutationObserver(()=>{
+    clearTimeout(dismiss);
+    if(notice.textContent==='保存済')dismiss=setTimeout(()=>{
+      if(notice.textContent==='保存済')notice.textContent='';
+    },3500);
+  }).observe(notice,{childList:true});
   const targetDate = band.querySelector(".mh-target-date");
   const body = element.querySelector(".ap-body");
   const dialog = element.querySelector("dialog");
@@ -461,6 +492,9 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
   function textCell(id) {
     const {text, label, stamp} = field(id);
     const time=stamp?'<small class="mh-note-time" aria-label="最終更新 '+stamp+'">'+stamp+'</small>':'';
+    if (!text.trim() && id.startsWith("handover-") && writable()) {
+      return '<button type="button" class="ap-detail" style="width:100%;min-height:44px;text-align:left" data-overview-edit-text="' + id + '" aria-label="' + label + 'を書く">＋ 申し送りを書く</button>';
+    }
     const preview = text ? '<button type="button" class="ap-detail" data-overview-read-text="' + id + '">' + escapeHtml(text.replace(/\r?\n/g," ")) + '</button>' : '<span class="ap-note">—</span>';
     const pencil = writable() ? '<button type="button" class="ap-pencil" data-overview-edit-text="' + id + '" aria-label="' + escapeHtml(label) + 'を編集"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l1-5L16 4a2.8 2.8 0 0 1 4 4L9 19z"/></svg></button>' : "";
     return '<div class="ap-text-field">' + preview + time + pencil + '</div>';
@@ -510,20 +544,26 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
     const {schedule} = snapshot;
     const history = schedule?.history;
     const mode = schedule?.modes[snapshot.date];
-    const labels = [schedule && schedule.previous !== schedule.yesterday ? "前営業日" : "昨日","本日","明日"];
+    const labels = [schedule && schedule.previous !== schedule.yesterday ? "前営業日" : "昨日","本日",schedule?progressNextDay(schedule).label:"明日"];
     const label = labels[index] ?? (snapshot.date === history?.first ? "休館初日" : snapshot.date === schedule?.reopening ? "営業再開日" : "対象日");
     const shortDate = date=>new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",month:"numeric",day:"numeric",weekday:"short"}).format(new Date(date+"T12:00:00+09:00"));
     setHubDate(targetDate, snapshot.date);
     const context = element.querySelector('.ap-date-context');
-    context.textContent = mode === 'closed' ? '休館日・業務なし' : index < 0 ? label : '';
+    context.textContent = mode === 'closed' ? '休館日・業務なし' : index === 2 && snapshot.date !== schedule?.tomorrow && schedule ? '営業再開日' : index < 0 ? label : '';
     context.hidden = !context.textContent;
     element.querySelector(".ap-days").innerHTML = snapshot.dates.map((date,index) =>
       '<button type="button" data-overview-day="' + date + '" aria-pressed="' + (date === snapshot.date) + '">' + labels[index] + '</button>').join("");
     element.querySelector('[data-overview-action="edit"]').hidden = !writable() || mode === "closed";
     element.querySelector('.ap-read-only').hidden = writable();
     const status = element.querySelector("#aw-completion-count");
+    const visibleNotes = snapshot.handover.filter(note => note.text.trim());
+    const nextSlot = writable() && snapshot.handover.find(note => !note.text.trim());
+    if (nextSlot) visibleNotes.push(nextSlot);
+    const notes = visibleNotes.map(note => '<tr><td>' + textCell(note.id) + '</td></tr>').join('');
+    const handoff = '<section class="ap-handoff"><h3 class="ap-section-title">申し送り' +
+      (notes ? '</h3><table><tbody>' + notes + '</tbody></table>' : '<span class="ap-handoff-empty">申し送り事項なし</span></h3>') + '</section>';
     if (mode === "closed") {
-      body.innerHTML = '<p>この日の業務はありません。</p>';
+      body.innerHTML = (notes ? handoff : '') + '<p>この日の業務はありません。</p>';
       status.textContent = "";
       return;
     }
@@ -537,15 +577,12 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
         '</strong><button type="button" data-overview-day="' + (showingFirst ? schedule.previous : history.first) + '">' +
         (showingFirst ? '前営業日へ戻る ' + shortDate(schedule.previous) : '休館初日の記録を見る ' + shortDate(history.first)) + '</button></div>';
     }
-    const notes = snapshot.handover.filter(note => note.text.trim())
-      .map(note => '<tr><td>' + textCell(note.id) + '</td></tr>').join('');
     const shifts = ["早番","遅出","中抜","9時出","午前休","午後休"].map((label,index) => {
       const names = snapshot.attendance[index] ?? [];
       return '<div><dt>' + label + '</dt><dd>' + (names.length ?
         names.map(name => '<span>' + escapeHtml(name) + '</span>').join(" ") : '<span class="ap-note">ーー</span>') + '</dd></div>';
     }).join("");
-    body.innerHTML = historyBar + '<div class="ap-overview"><section class="ap-handoff"><h3 class="ap-section-title">申し送り' +
-      (notes ? '</h3><table><tbody>' + notes + '</tbody></table>' : '<span class="ap-handoff-empty">申し送り事項なし</span></h3>') + '</section>' +
+    body.innerHTML = historyBar + '<div class="ap-overview">' + handoff +
       '<section><h3 class="ap-section-title">出勤者</h3><dl class="ap-shifts">' + shifts + '</dl></section></div>' +
       '<div class="ap-layout"><div class="ap-daily">' + taskTable() + '</div><div class="ap-floor-panel">' + floorTable() +
       '</div><div class="ap-pair">' + smallTable("清掃業務","clean-",true) + smallTable("共通業務","common-",false) + '</div></div>';
@@ -557,7 +594,7 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
   function openText(id, edit) {
     const current = field(id);
     editing = edit ? {id,previous:current.raw??current.text,date:snapshot.date} : null;
-    dialog.querySelector("h3").textContent = current.label + (edit ? "を編集" : "");
+    dialog.querySelector("h3").textContent = (id.startsWith("handover-") ? snapshot.date + " " : "") + current.label + (edit ? "を編集" : "");
     form.hidden = !edit;
     dialog.querySelector("[data-overview-read]").hidden = edit;
     dialog.querySelector("[data-overview-full]").hidden = edit;
@@ -677,10 +714,11 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
      (editPrefetch.at===undefined||Date.now()-editPrefetch.at<15000)){
     return editPrefetch.promise.then(data=>structuredClone(data));
   }
-  const entry={date,identity};
+  const entry={date,identity,preview:identity===editPrefetch?.identity?editPrefetch.preview:null};
   if(editReads.size>=3)editReads.delete(editReads.keys().next().value); editReads.set(date,entry);
   entry.promise=meetingConnection.request('load',{date,scope:'edit'}).then(data=>{
     entry.at=Date.now();
+    entry.preview={at:entry.at,data};
     return data;
   }).catch(error=>{
    if(editReads.get(date)===entry)editReads.delete(date);
@@ -843,8 +881,7 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
     progressRequests.delete(payload.date);
    }
    if(action!=='load')return result;
-   const attendance=[...result.attendance.slice(0,4),...(result.halfDay??[[],[]]),result.attendance[4]];
-   const normalized={...result,attendance,attendanceRegistered:attendance.some(list=>list.length>0)};
+   const normalized=normalizeLoaded(result);
    if(payload.scope!=='progress') records[payload.date]=normalized;
    return normalized;
   } finally {
@@ -906,6 +943,10 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
   alert.textContent=error?.message||'通信に失敗しました。再度お試しください。';
   (main.querySelector('.aw-edit-body')??main).prepend(alert);
  }
+ function normalizeLoaded(result){
+  const attendance=[...result.attendance.slice(0,4),...(result.halfDay??[[],[]]),result.attendance[4]];
+  return {...result,attendance,attendanceRegistered:attendance.some(list=>list.length>0)};
+ }
  async function connect(date,intent='assign'){
   clearTimeout(progressTimer);
   busy=true;
@@ -920,8 +961,12 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
   tasks = (checkout?checkoutTasks:allTasks).filter(task=>!allowed || allowed.includes(task.id));
   if(checkout)tasks=tasks.map(task=>task.id.startsWith('task-')?{...task,group:'ミーティング前の業務'}:task);
   const scope=intent==='view'?'progress':monitor?undefined:'edit';
-  return request('load',{date,scope,reuse:intent==='view'}).then(result=>{
-    if ((intent==='assign'||intent==='edit') && !result.attendanceRegistered && root.closest('[data-screen]').hidden===false) {
+  const cached=scope==='edit'?editReads.get(date):scope==='progress'?progressCache.get(date):null;
+  const preview=scope==='edit'?cached?.preview:cached;
+  const identity=meetingConnection.registration()?.session;
+  const canPreview=identity && cached?.identity===identity && preview?.at && Date.now()-preview.at<300000;
+  function display(result,previewOnly=false){
+    if(!previewOnly && (intent==='assign'||intent==='edit') && !result.attendanceRegistered && root.closest('[data-screen]').hidden===false) {
       finishBusy();
       openEntry('attendance','attendance',date);
       return;
@@ -957,6 +1002,13 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
     if(checkpoint && checkpoint.revision===revision&&checkpoint.step<units.length){
       Object.assign(state,{step:checkpoint.step,view:checkpoint.view,directReview:checkpoint.directReview,draft:structuredClone(checkpoint.assignments)});
     }
+    if(previewOnly){
+      busy=false;
+      render();
+      main.inert=headerActions.inert=true;
+      headerActions.textContent='最新データを確認中…';
+      return;
+    }
     finishBusy();
     render();
     if(view==='attendance'&&!state.attendanceRegistered&&date>availableDates()[0]){
@@ -964,7 +1016,26 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
     }
     scheduleProgressRead();
     return true;
-  }).catch(error=>{
+  }
+  if(canPreview && scope==='edit' && Date.now()-preview.at>=15000){
+    // Never allow edits against a stale revision. Restore live state before awaiting I/O.
+    const saved={state,target,activeShift,revision,savedInput,tasks,units,people:data.people,front:data.front};
+    try{
+      tasks=tasks.map(t=>({...t}));
+      display(normalizeLoaded(structuredClone(preview.data)),true);
+    }catch{busy=true;render();}
+    finally{
+      ({state,target,activeShift,revision,savedInput,tasks,units}=saved);
+      data.people=saved.people;data.front=saved.front;busy=true;
+    }
+  }
+  if(canPreview && scope==='progress' && Date.now()-preview.at>=15000){
+    display(normalizeLoaded(structuredClone(preview.data)));
+    nextProgressAt=0;
+    scheduleProgressRead();
+    return true;
+  }
+  return request('load',{date,scope,reuse:intent==='view'}).then(result=>display(result)).catch(error=>{
     showError(error);
     if(error.network && intent==='view'){
       const retry=main.querySelector('.aw-error');
@@ -1092,11 +1163,16 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
  function showSync(){
    const hub=document.querySelector('#matsudaya-service-hub');
    const pane=hub.querySelector('.mh-main');
-   if(!stamp.isConnected)pane.prepend(stamp);
+   const slot=progressScreenActive && main.querySelector('.ap-save-slot');
+   const container=slot||pane;
+   if(stamp.parentElement!==container)container.append(stamp);
+   stamp.style.position=slot?'static':'fixed';
+   stamp.style.right='12px';stamp.style.bottom='10px';stamp.style.zIndex='4';
+   stamp.style.maxWidth=slot?'100%':'90vw';
    let n=0;
    try{n=progressKeys().length;}catch{progressWarning='端末保存を利用できません';}
    stamp.textContent=[progressWarning,n?'進捗 未確認 '+n+'件':''].filter(Boolean).join(' ｜ ');
-   stamp.hidden=!stamp.textContent;
+   stamp.hidden=!stamp.textContent || (!!completionWrites&&!progressWarning&&n<=completionWrites);
    stamp.style.display=stamp.hidden?'none':'block';
    stamp.style.background=n||progressWarning?'#fff2ce':'#eef5ef';
  }
@@ -1246,6 +1322,7 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
     note.textContent=error.message||'保存できませんでした。';
   }finally{
     completionWrites--;
+    showSync();
     box.disabled=false;
    if(current===state&&box.isConnected){
     note.textContent=completionWrites?'保存中… '+completionWrites+'件':
@@ -1370,7 +1447,7 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
  }
  function renderOverview(){
   const schedule=businessSchedule;
-  const dates=schedule?[schedule.previous,schedule.today,schedule.tomorrow]:overviewDates();
+  const dates=schedule?[schedule.previous,schedule.today,progressNextDay(schedule).date]:overviewDates();
   const snapshot={date:state.date,dates,schedule,tasks,assignments:state.draft,completion:state.completion,attendance:state.attendance,notes:state.notes,handover:state.handover};
   if(overviewUI&&main.contains(overviewUI.element)){overviewUI.update(snapshot);return;}
   overviewUI=window.mountAssignmentOverview(main,snapshot,{
@@ -1386,6 +1463,7 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
       return result;
     }
   });
+  showSync();
  }
  function renderBoard(){
   const assignments=state.saved?.assignments ?? state.draft;
@@ -1399,7 +1477,7 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
  const tokyoDate=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'});
  function availableDates(){return [meetingConnection.today()];}
  let businessSchedule=null;
- const scheduleCacheMs=15000;
+ const scheduleCacheMs=3*60*1000;
  let scheduleRead;
  function loadBusinessSchedule(){
   const date=meetingConnection.today();
@@ -1447,20 +1525,20 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
   ];
   const assign=[days[0],days[1]];
   if(plannedReopening){
-   const reopening={label:'営業再開日',day:'tomorrow',date:schedule.reopening};
+   const reopening={label:reopeningLabel(schedule),day:'tomorrow',date:schedule.reopening};
    if(schedule.modes[schedule.tomorrow]==='closed')assign[1]=reopening;
    else assign.push(reopening);
   }
   const section=(intent,title,options)=>`<section data-aw-entry="${intent}" aria-label="${title}の日付選択"><div class="aw-start-options">${options.map(({label,day,date})=>{
     const mode=schedule.modes[date];
-    const note=mode==='closed'?'休館日・業務なし':mode==='checkout'?(intent==='assign'?'休館日・朝の業務あり':'朝の業務あり'):mode==='reopen'&&label!=='営業再開日'?'営業再開':'';
+    const note=mode==='closed'?'休館日・業務なし':mode==='checkout'?(intent==='assign'?'休館日・朝の業務あり':'朝の業務あり'):(plannedReopening&&date===schedule.reopening)||mode==='reopen'?'営業再開日':'';
     const display=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',weekday:'short'}).format(new Date(date+'T12:00:00+09:00'));
     return `<button type="button" data-start="${date}" data-start-day="${day}" data-intent="${intent}" aria-label="${title}、${label} ${date.replaceAll('-','/')}" ${intent!=='view'&&mode==='closed'?'disabled':''}><strong>${label}</strong><span>${display}</span>${note?`<small>${note}</small>`:''}</button>`;
   }).join('')}</div></section>`;
   const entry=currentEntry==='attendance'?section('attendance','出勤者',assign):section('assign','担当割り',assign);
   const saved=state.savedPickerDate;
   const isAttendance=currentEntry==='attendance';
-  const message=saved?`<div class="aw-actions aw-picker-result"><span class="aw-attendance-status" role="status">${saved===schedule.today?'本日':saved===schedule.reopening?'営業再開日':'明日'}の${isAttendance?'出勤者':'担当割り'}を保存しました</span>
+  const message=saved?`<div class="aw-actions aw-picker-result"><span class="aw-attendance-status" role="status">${saved===schedule.today?'本日':saved===schedule.reopening?reopeningLabel(schedule):'明日'}の${isAttendance?'出勤者':'担当割り'}を保存しました</span>
     <button type="button" data-action="${isAttendance?'assign-entry':'saved-progress-entry'}">${isAttendance?'担当割りへ':'担当・進捗へ'}</button></div>`:'';
   main.innerHTML=`<div class="aw-home" ${plannedReopening?'data-reopening':''}>${entry}</div>${message}`;
   if(!isAttendance){
@@ -1868,12 +1946,16 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
   },
   homeData(){
    const homeDate=meetingConnection.today();
-   const {attendance,handover,completion,labels,attendanceDraftWarning}=(homeRecord?.date===homeDate?homeRecord.data:null)??{
+   const {attendance,handover,completion,labels,assignments,attendanceDraftWarning}=(homeRecord?.date===homeDate?homeRecord.data:null)??{
     attendance:emptyAttendance(),handover:[],completion:{},labels:{}
    };
    const allowed=businessSchedule?.tasks[homeDate];
    const available=businessSchedule?.modes[homeDate]==='checkout'?checkoutTasks:allTasks;
-   const tracked=available.filter(({id})=>Object.hasOwn(completion,id)&&(!allowed||allowed.includes(id)));
+   const tracked=available.filter(({id})=>{
+    if(!Object.hasOwn(completion,id)||(allowed&&!allowed.includes(id)))return false;
+    const team=assignments?.[id];
+    return [team?.main,team?.sub].some(name=>!isUnassigned(name?.trim()));
+   });
    const remaining=tracked.filter(({id})=>!completion[id]).map(task=>{
     const label=taskName(task,labels,homeDate);
     return task.id.startsWith('floor-')?label+' '+task.group:label;
@@ -1936,11 +2018,10 @@ function createRoomInspection(root, openInspection) {
   }
   const checklist = ['忘れ物・金庫', '茶器洗浄', '備品補充', 'クローゼット'];
   const staff = ['佐倉', '森下', '白石', '藤野', '水原', '小森'];
-  const summaries = ['確認済', '部屋の臭い', '忘れ物あり', '備品破損あり', '出発前 ※引継済', 'その他 ※連絡済', '滞在', '滞在 ※掃除不要', '会食場', '備品貸出 ※要回収', '予備部屋', '緊急時用', '使用不可'];
   const fields = {
     pre: { name: '事前点検', choices: staff },
     post: { name: '出発後確認', choices: staff },
-    summary: { name: '摘要', choices: summaries }
+    summary: { name: '摘要', choices: [] }
   };
   const floorOptions = ['all', ...floorRooms.map((_, index) => String(index + 1))];
   const needsPost = room => hasDeparted(room) && !room.post;
@@ -1976,11 +2057,26 @@ function createRoomInspection(root, openInspection) {
     </button></li>`;
   }
 
+  function updateInspectionSteps(room) {
+    const counter = details.querySelector('[data-step-count]');
+    if (!counter) return;
+    const count = (room.checks ?? []).filter((checked, index) =>
+      pendingChecks.get(room.number + ':' + index)?.value ?? checked).length;
+    counter.textContent = count + ' / 4';
+    const visible = displayedRoom(room);
+    for (const key of ['pre', 'post']) {
+      const button = details.querySelector('[data-field="' + key + '"]');
+      const locked = key === 'post' && !canSelectPost(room);
+      button.disabled = locked;
+      button.dataset.state = locked ? 'locked' : visible[key] ? 'done' : 'ready';
+      button.lastElementChild.textContent = locked ? '残り' + (4 - count) + '項目'
+        : (visible[key] ? '✓ ' + visible[key] : '担当者を選択') + '  ›';
+    }
+  }
+
   function detail(room) {
     const venue = String(room.venue ?? '').trim();
-    const registeredPre = room.pre ? `<span class="msd-person"><span aria-hidden="true">✓ </span>${safe(room.pre)}</span>` : '未登録';
-    const registeredPost = room.post ? person(room.post, false) : `<span${needsPost(room) ? ' class="msd-tag msd-wait"' : ''}>未登録</span>`;
-    const field = (key, value) => `<button class="msd-field cursor-interaction" type="button" data-field="${key}"${key === 'summary' || (key === 'post' && !canSelectPost(room)) ? ' disabled' : ''}>
+    const field = (key, value) => `<button class="msd-field cursor-interaction" type="button" data-field="${key}"${(key === 'summary' && !fields.summary.choices.length) || (key === 'post' && !canSelectPost(room)) ? ' disabled' : ''}>
       <span class="msd-meta">${fields[key].name}</span><span>${value}</span></button>`;
     const stayControls = administratorView ?
       `<label class="msd-stay-control"><input type="checkbox" data-arrival${hasArrived(room) ? ' checked' : ''}>到着</label>
@@ -1989,25 +2085,25 @@ function createRoomInspection(root, openInspection) {
       <p class="msd-room-meta"><span>担当 <strong>${safe(room.assignee || '—')}</strong></span>${venue ? `<span>会場 <strong>${safe(venue)}</strong></span>` : ''}${administratorView ? statusLabel(room) : ''}</p>
       <div class="msd-guest-info"><dl>
         <div><dt class="msd-meta">芳名</dt><dd class="msd-guest-name">${safe(guestDisplayName(room.guestName)) || '—'}</dd>
-          ${room.reading ? `<dd class="msd-meta">${safe(room.reading)}</dd>` : ''}</div>
+          <dd class="msd-meta">${String(room.reading ?? "").trim() ? safe(room.reading) : "&nbsp;"}</dd></div>
         <div><dt class="msd-meta">人数</dt><dd class="msd-guest-count">${safe(room.guests || '—')}</dd></div>
       </dl></div>
       <div class="msd-detail-section">
         ${field('summary', safe(room.summary || '—'))}
         <div class="msd-note"><div><span class="msd-meta">備考</span><p data-room-note-text></p></div><button type="button" class="mh-home-pencil" data-note-edit aria-label="備考を編集"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l1-5L16 4a2.8 2.8 0 0 1 4 4L9 19z"/></svg></button></div>
       </div>
-      <div class="msd-detail-section"><h4>点検項目</h4><ul class="msd-checks">
+      <div class="msd-detail-section msd-steps">${field('pre', '')}<h4>点検項目 <span data-step-count></span></h4><ul class="msd-checks">
         ${checklist.map((item, index) => `<li><label class="msd-check cursor-interaction">
           <input type="checkbox" data-check="${index}"${room.checks?.[index] ? ' checked' : ''}>${item}</label></li>`).join('')}
       </ul>
-      <div class="msd-detail-grid">${field('pre', registeredPre)}${field('post', registeredPost)}</div></div>`;
+      ${field('post', '')}</div>`;
   }
 
   root.innerHTML = `
         <section data-page-panel="inspection" aria-label="客室点検">
         <header class="mh-date-band" data-mh-page="客室点検"></header>
         <button type="button" class="msd-phone-back" hidden>‹ 客室一覧へ</button>
-        <p data-room-sync role="status" style="margin:5px 14px"></p><div class="msd-panes" hidden>
+        <p data-room-sync role="status"></p><div class="msd-panes" hidden>
           <div class="msd-list" aria-label="客室一覧">
             <div class="msd-list-top">
               <div class="msd-floors" role="group" aria-label="表示する階">
@@ -2083,8 +2179,7 @@ function createRoomInspection(root, openInspection) {
 
   const syncText = root.querySelector('[data-room-sync]');
   const retries = document.createElement('div');
-  syncText.after(retries);
-  syncText.style.cssText='position:sticky;top:0;z-index:3;background:#fffdf9;margin:0;font-size:14px;font-weight:600';
+  root.querySelector('.msd-panes').before(retries);
   syncText.addEventListener('click',()=>{if(failedEdits.size) retries.scrollIntoView({block:'center'});});
   const failedEdits = new Map();
   let pendingLoad;
@@ -2116,6 +2211,7 @@ function createRoomInspection(root, openInspection) {
     version = snapshot.version;
     fullRoomVersion = snapshot.version;
     lastFullRoomRead = Date.now();
+    fields.summary.choices = snapshot.summaryChoices || [];
     fields.pre.choices = snapshot.inspectorChoices;
     fields.post.choices = snapshot.confirmationChoices;
     date = snapshot.date;
@@ -2152,18 +2248,36 @@ function createRoomInspection(root, openInspection) {
     if (!roomRead) roomRead = run('loadServiceHubTrial').finally(() => { roomRead = null; });
     return roomRead;
   }
-  function refreshMap() {
+  function knownRoomVersion() {
+    return ready && !offline && date === roomToday() && fullRoomVersion &&
+      Date.now() - lastFullRoomRead < FULL_ROOM_REFRESH_MS
+      ? {date, version:fullRoomVersion} : undefined;
+  }
+  function refreshMap(periodic = false) {
     if (busy || pendingChecks.size || inspectionWrites || pendingFields.size) return Promise.resolve();
     if (pendingLoad) return pendingLoad;
     if(checkDay()&&!savedLabel&&!failedEdits.size)paintStatus('客室データを読み込んでいます。','pending');
     const generation = writeGeneration;
-    pendingLoad = readRoomSnapshot().then(snapshot => {
+    const wakeAtStart = lastWake;
+    const known = periodic === true && !resumeNeeded && !failedEdits.size && !roomRead
+      ? knownRoomVersion() : undefined;
+    // Never share a version-only response with a writer expecting a full snapshot.
+    const read = known ? run('loadServiceHubTrial', known) : readRoomSnapshot();
+    pendingLoad = read.then(snapshot => {
       if (generation !== writeGeneration) {
         if (syncText.textContent === '客室データを読み込んでいます。') syncText.textContent = '';
         return false;
       }
       const recovered=offline;
-      applySnapshot(snapshot);
+      if (known && snapshot.unchanged) {
+        if (!checkDay() || date !== known.date) return false;
+        lastRoomRead = Date.now();
+        paintRoomTime();
+        mapTime.textContent = mapClock.format(new Date()) + ' 取得';
+      } else {
+        applySnapshot(snapshot);
+        if (wakeAtStart === lastWake && !document.hidden) resumeNeeded=false;
+      }
       connectionRestored();
       if(recovered) notifyHome();
       updateSaveStatus();
@@ -2219,14 +2333,14 @@ function createRoomInspection(root, openInspection) {
     const generation = writeGeneration;
     polling = true;
     try {
-      const known = Date.now() - lastFullRoomRead < FULL_ROOM_REFRESH_MS
-        ? {date, version:fullRoomVersion} : undefined;
+      const known = knownRoomVersion();
       const snapshot = await (roomRead ?? run('loadServiceHubTrial', known));
       if (generation !== writeGeneration || !canPollInspection()) return;
       if(!checkDay()){resumeNeeded=true;return;}
       if (!snapshot.unchanged) {
         requireCurrent(snapshot);
         const sameRooms = snapshot.date === date &&
+          JSON.stringify(snapshot.summaryChoices || []) === JSON.stringify(fields.summary.choices) &&
           JSON.stringify(snapshot.inspectorChoices) === JSON.stringify(fields.pre.choices) &&
           JSON.stringify(snapshot.confirmationChoices) === JSON.stringify(fields.post.choices) &&
           snapshot.rooms.length === allRooms.length && snapshot.rooms.every(incoming => {
@@ -2264,7 +2378,7 @@ function createRoomInspection(root, openInspection) {
   // Trial: the server still checks its version under lock. Only rebase after a
   // fresh read proves that the stay and the fields involved are unchanged.
   const roomIdentity = room => JSON.stringify([room.guestName,room.reading,room.guests,room.summary]);
-  const fieldLabel = {inspection:'点検',pre:'事前点検',note:'備考',arrived:'到着',departed:'出発'};
+  const fieldLabel = {summary:'摘要',inspection:'点検',pre:'事前点検',note:'備考',arrived:'到着',departed:'出発'};
   const journalPrefix = 'mh-room-outbox-prod-v1:';
   const journalWrites = new Map();
   const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
@@ -2406,12 +2520,15 @@ function createRoomInspection(root, openInspection) {
   const editSource=crypto.randomUUID();
   let editOrder=0;
   function newJob(room,field) {
-    return {order:++editOrder,source:editSource,id:journalPrefix+Array.from(crypto.getRandomValues(new Uint8Array(16))).join('-'),stay:roomIdentity(room),
+    return {order:++editOrder,source:editSource,id:journalPrefix+Array.from(crypto.getRandomValues(new Uint8Array(16))).join('-'),stay:roomIdentity(displayedRoom(room)),
       edit:{room:room.number,field,date,version}};
   }
   function compareJob(job,room,day) {
     const e = job.edit;
-    if (day!==e.date || !room || roomIdentity(room)!==job.stay) return 'conflict';
+    if (day!==e.date || !room) return 'conflict';
+    // A successful summary edit changes the stay fingerprint itself.
+    const original = e.field==='summary' && room.summary===e.value ? {...room,summary:e.previous} : room;
+    if (roomIdentity(original)!==job.stay) return 'conflict';
     if (e.field!=='inspection') {
       if (room[e.field]===e.value) return 'saved';
       return room[e.field]===e.previous ? 'safe' : 'conflict';
@@ -2460,8 +2577,17 @@ function createRoomInspection(root, openInspection) {
   }
 const panes=root.querySelector('.msd-panes');
   const roomToday=meetingConnection.today;
-  let savedLabel='', waitingDay=false, dayTimer;
+  let savedTimer, savedLabel='', waitingDay=false, dayTimer;
   function paintStatus(message,kind='waiting'){
+    clearTimeout(savedTimer);
+    if(kind==='saved' && message && message===savedLabel){
+      savedTimer=setTimeout(()=>{
+        if(syncText.textContent===message && savedLabel===message){
+          savedLabel='';
+          paintStatus('','saved');
+        }
+      },3500);
+    }
     syncText.textContent=message;
     const [fg,bg]={waiting:['#684000','#fff2ce'],error:['#952516','#ffe8df'],
       saved:['#135336','#e5f4e9'],pending:['#174b82','#e7f1ff']}[kind];
@@ -2579,6 +2705,10 @@ const panes=root.querySelector('.msd-panes');
         if (verify && e.checks) edit.checks=e.checks.filter(c=>room.checks[c.index]!==c.value);
         if (verify && e.post && room.post===e.post.value) delete edit.post;
         const result=await run('saveServiceHubTrial',edit);
+        if(e.field==='summary' && (result?.date!==e.date ||
+            result.rooms?.find(r=>r.number===e.room)?.summary!==e.value)){
+          throw Object.assign(Error('摘要の保存結果を確認できません。'),{receipt:true});
+        }
         if(e.field==='inspection' && (result?.date!==e.date || !Array.isArray(result.checks) ||
             !e.checks.every(c=>result.checks[c.index]===c.value) || (e.post && result.post!==e.post.value))){
           throw Object.assign(Error('保存結果の照合に失敗しました。'),{receipt:true});
@@ -2670,7 +2800,7 @@ const panes=root.querySelector('.msd-panes');
       syncAfterWake();
       if (edit.post) { showFloor(activeFloor,selected.number); renderMap(); }
       if (selected===room && !waitingDay) {
-        details.querySelector('[data-field="post"]').disabled=!canSelectPost(room);
+        updateInspectionSteps(room);
         for (const input of details.querySelectorAll('[data-check]')) {
           const index=Number(input.dataset.check);
           input.checked=pendingChecks.get(room.number+':'+index)?.value ?? room.checks[index];
@@ -2769,6 +2899,7 @@ const panes=root.querySelector('.msd-panes');
       return;
     }
     details.innerHTML = detail(displayedRoom(room));
+    updateInspectionSteps(room);
     if(quick.keep(room.number)){
       const checks=details.querySelector('.msd-checks');
       if(checks)details.querySelector('.msd-detail-head').after(checks.closest('.msd-detail-section'));
@@ -2825,7 +2956,7 @@ const panes=root.querySelector('.msd-panes');
       const index = Number(event.target.dataset.check);
       const room = selected;
       queueInspectionCheck(room, index, event.target.checked);
-      details.querySelector('[data-field="post"]').disabled = !canSelectPost(room);
+      updateInspectionSteps(room);
       return;
     }
     if (!event.target.matches('[data-arrival], [data-departure]')) return;
@@ -3050,10 +3181,10 @@ const panes=root.querySelector('.msd-panes');
     },
     hasPending(){return waitingDay||offline||inspectionWrites||pendingChecks.size||pendingLoad||polling;},
     syncStatus(){return offline ? '再接続中' : inspectionWrites || pendingChecks.size ? '保存中' : '取得できません';},
-    async loadPendingPost(today) {
+    async loadPendingPost(today, periodic) {
       if (inspectionWrites || pendingChecks.size) return null;
       if (!ready || date !== today || Date.now() - lastRoomRead >= 15000) {
-        if (!await refreshMap()) return null;
+        if (!await refreshMap(periodic)) return null;
       }
       return date === today ? allRooms.filter(needsPost).map(room => room.number) : null;
     }
@@ -3358,17 +3489,17 @@ const panes=root.querySelector('.msd-panes');
   let homeRoomDate,lastCountDay,homeRoomRequest=0;
   window.setInterval(()=>{
     if(document.hidden||homePage.hidden||hub.querySelector('dialog[open]')||serviceWorkflow.isBusy())return;
-    if(!roomInspection.hasPending())void refreshHomeRooms();
+    if(!roomInspection.hasPending())void refreshHomeRooms(true);
     if(meetingConnection.registration())void refreshMeetingHome();
   },30000);
-  async function refreshHomeRooms() {
+  async function refreshHomeRooms(periodic = false) {
     const today = meetingConnection.today();
     homeRoomDate = today;
     const seq=++homeRoomRequest;
     const count = hub.querySelector('[data-home-pending-count]');
     const list = hub.querySelector('[data-home-pending]');
     if(!count.textContent || today!==lastCountDay){count.textContent='確認中';list.replaceChildren();}
-    const pending = await roomInspection.loadPendingPost(today);
+    const pending = await roomInspection.loadPendingPost(today, periodic);
     if (homeRoomRequest!==seq || homePage.hidden || today !== meetingConnection.today()) return;
     lastCountDay=today;
     count.textContent = pending === null ? roomInspection.syncStatus() : `${pending.length}室`;
@@ -3508,28 +3639,69 @@ const panes=root.querySelector('.msd-panes');
     openedShiftMode=mode;
     void loadShiftSchedule(id);
   }
+  function shiftIdle(){
+    return hubNetwork.available()&&!serviceWorkflow.isBusy()&&!roomInspection.hasPending()&&
+      !navigator.connection?.saveData&&!navigator.scheduling?.isInputPending?.();
+  }
+  let warmTimer;
+  function scheduleWarm(delay=1200){
+    clearTimeout(warmTimer);
+    if(!document.hidden&&!navigator.connection?.saveData)warmTimer=setTimeout(warmShiftCache,delay);
+  }
+  function prepareShift(snapshot){
+    if(!snapshot.result.sheet||snapshot.preparing)return;
+    const today=meetingConnection.today();
+    if(snapshot.table&&snapshot.builtFor===today)return;
+    const chunks=shiftRows(snapshot.result,today);
+    snapshot.preparing=true;
+    function step(){
+      if(!shiftIdle()){snapshot.preparing=false;scheduleWarm();return;}
+      if((snapshot.table&&snapshot.builtFor===today)||shiftCache.get(snapshot.result.sheet.id)!==snapshot){
+        snapshot.preparing=false;return;
+      }
+      const until=performance.now()+4;
+      try{
+        do{
+          const part=chunks.next();
+          if(part.done){
+            snapshot.table=part.value;snapshot.builtFor=today;snapshot.preparing=false;return;
+          }
+        }while(performance.now()<until);
+        idle(step);
+      }catch{snapshot.preparing=false;}
+    }
+    function idle(fn){if(window.requestIdleCallback)window.requestIdleCallback(fn);else setTimeout(fn,40);}
+    idle(step);
+  }
   async function warmShiftCache(){
-    if(warmingShifts||!hubNetwork.available()||serviceWorkflow.isBusy()||roomInspection.hasPending()||navigator.connection?.saveData||!await pagesConnection.isConnected())return;
     if(warmingShifts)return;
+    if(!shiftIdle()){scheduleWarm();return;}
     warmingShifts=true;
     try{
+      if(!await pagesConnection.isConnected())return;
+      if(!shiftIdle()){scheduleWarm();return;}
       if(!shiftMonths.length)await fetchShiftSnapshot(null);
-      const ids=new Set([defaultShiftId(),shiftMonths.find(item=>item.name==='シフト')?.id,...shiftMonths.map(item=>item.id)]);
+      const ids=new Set([defaultShiftId(),activeSheet]);
       for(const id of ids){
-        if(!hubNetwork.available()||serviceWorkflow.isBusy()||roomInspection.hasPending())break;
-        if(id==null||isShiftFresh(id,shiftCache.get(id)))continue;
+        if(!shiftIdle()){scheduleWarm();break;}
+        if(id==null)continue;
+        if(isShiftFresh(id,shiftCache.get(id))){
+          prepareShift(shiftCache.get(id));
+          continue;
+        }
         try{
           const snapshot=await fetchShiftSnapshot(id);
+          prepareShift(snapshot);
           if(!shiftScreen.hidden&&activeSheet===id)showShiftSnapshot(snapshot);
         }catch(error){if(error.accessDenied||error.network)break;}
       }
     }catch{}finally{warmingShifts=false;}
   }
   shiftUpdate.addEventListener('click',()=>{if(activeSheet!==null)void loadShiftSchedule(activeSheet,true);});
-  let warmTimer;
-  window.addEventListener('mh-reconnected',()=>{clearTimeout(warmTimer);warmTimer=setTimeout(warmShiftCache,6000);});
-  window.setTimeout(warmShiftCache,2000);
-  window.setInterval(warmShiftCache,60000);
+  window.addEventListener('mh-reconnected',()=>scheduleWarm(3800));
+  scheduleWarm(2000);
+  // Offset regular checks from the 30-second home refresh.
+  window.setTimeout(()=>{void warmShiftCache();window.setInterval(warmShiftCache,60000);},71000);
   function showShiftSnapshot(snapshot){
     const {result}=snapshot;
     activeSheet=result.sheet?.id ?? null;
@@ -3571,6 +3743,12 @@ const panes=root.querySelector('.msd-panes');
     shiftTable.scrollTop=top;
   }
   function buildShiftTable(result,today){
+    const chunks=shiftRows(result,today);
+    let part;
+    do{part=chunks.next();}while(!part.done);
+    return part.value;
+  }
+  function* shiftRows(result,today){
       const name=result.months.find(item=>item.id===result.sheet.id)?.name||'';
       const monthTab=/^[0-9]{2}'[0-9]{1,2}(月|s)$/.test(name);
       const table=document.createElement('table');
@@ -3611,7 +3789,7 @@ const panes=root.querySelector('.msd-panes');
       const canvas=document.createElement('canvas').getContext('2d');
       if(canvas)canvas.font='13px '+getComputedStyle(shiftTable).fontFamily;
       const textWidths=new Map();
-      visibleRows.forEach(index=>{
+      for(const index of visibleRows){
         const tr=(index<frozenRows?head:body).insertRow();
         if(index>=frozenRows && visibleColumns.every(col=>!mergedCells.has(index+':'+col) && !String(rows[index][col] ?? '').trim())) {
           tr.className='shift-empty-row';
@@ -3644,7 +3822,8 @@ const panes=root.querySelector('.msd-panes');
           }
           tr.append(cell);
         });
-      });
+        yield;
+      }
       return table;
   }
   let pendingScreen;
