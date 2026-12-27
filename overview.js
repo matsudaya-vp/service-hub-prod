@@ -1,3 +1,12 @@
+function hasProgressAssignee(team) {
+  return [team?.main, team?.sub].some(name => !["", "ーー", "－－", "--", "未割当"].includes((name ?? "").trim()));
+}
+
+function progressCountText(tasks, assignments, completion) {
+  const tracked = tasks.filter(({id}) => Object.hasOwn(completion, id) && hasProgressAssignee(assignments?.[id]));
+  return "完了 " + tracked.filter(({id}) => completion[id]).length + " / " + tracked.length + "件";
+}
+
 window.mountAssignmentOverview = function (host, initial, hooks) {
   let snapshot = initial;
   let editing = null;
@@ -130,8 +139,7 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
       '<section><h3 class="ap-section-title">出勤者</h3><dl class="ap-shifts">' + shifts + '</dl></section></div>' +
       '<div class="ap-layout">' + taskTable() + '<div class="ap-side">' + floorTable() +
       '<div class="ap-pair">' + smallTable("清掃業務","clean-",true) + smallTable("共通業務","common-",false) + '</div></div></div>';
-    const values = snapshot.tasks.flatMap(({id}) => Object.hasOwn(snapshot.completion,id) ? [snapshot.completion[id]] : []);
-    status.textContent = "完了 " + values.filter(Boolean).length + " / " + values.length + "件";
+    status.textContent = progressCountText(snapshot.tasks, snapshot.assignments, snapshot.completion);
   }
 
   function openText(id, edit) {
