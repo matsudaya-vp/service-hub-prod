@@ -50,7 +50,6 @@ const boardLog=(()=>{try{
   window.addEventListener('unhandledrejection',()=>log('処理エラー','none',0,true));
   if(old?.visible&&Date.now()-old.at>10000)log('再起動検知','none',Date.now()-old.at,true);
   log('起動');
-  if(location.hash==='#logcheck-eacb68b8')log('起動','none',0,true);
   let saved=0,check=0;
   setInterval(safe(()=>{
     const now=Date.now(),gap=now-last;last=now;
