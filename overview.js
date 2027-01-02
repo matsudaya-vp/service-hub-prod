@@ -129,7 +129,7 @@ window.mountAssignmentOverview = function (host, initial, hooks) {
         (showingFirst ? '前営業日へ戻る ' + shortDate(schedule.previous) : '休館初日の記録を見る ' + shortDate(history.first)) + '</button></div>';
     }
     const notes = snapshot.handover.map(note => '<tr><td>' + textCell(note.id) + '</td></tr>').join('');
-    const shifts = ["早番","遅出","中抜","9時出","フロント"].map((label,index) => {
+    const shifts = ["早出","遅出","中抜","9時出","フロント"].map((label,index) => {
       const names = snapshot.attendance[index] ?? [];
       return '<div><dt>' + label + '</dt><dd>' + (names.length ?
         names.map(name => '<span>' + escapeHtml(name) + '</span>').join(" ") : '<span class="ap-note">ーー</span>') + '</dd></div>';
